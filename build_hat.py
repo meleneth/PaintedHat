@@ -12,6 +12,12 @@ S=240.0
 def pt(x,y,z=0): return ((x-624)/S,(790-y)/S,z)
 # pixel-space anatomical skeleton, local Z points toward viewer.
 spec=[('ROOT',(624,930),(624,785),None,False),('BRIM.center',(624,890),(624,790),'ROOT',True),('BRIM.L',(624,890),(310,830),'BRIM.center',True),('BRIM.L.follow',(310,830),(135,810),'BRIM.L',True),('BRIM.R',(624,890),(930,830),'BRIM.center',True),('BRIM.R.follow',(930,830),(1090,810),'BRIM.R',True),('CROWN.lean',(624,790),(575,575),'ROOT',True),('CROWN.follow',(575,575),(530,345),'CROWN.lean',True),('CURL',(530,345),(650,170),'CROWN.follow',True),('CURL.follow',(650,170),(815,205),'CURL',True),('TIP',(815,205),(930,370),'CURL.follow',True)]
+# Subdivide the original curved rest spine without changing its silhouette.
+spine_points=[(624,790),(600,682),(575,575),(552,460),(530,345),(590,257),(650,170),(732,187),(815,205),(872,287),(930,370)]
+spine_names=['CROWN.lean','SPINE.01','CROWN.follow','SPINE.03','CURL','SPINE.05','CURL.follow','SPINE.07','SPINE.08','TIP']
+spec=spec[:6]+[(name,spine_points[i],spine_points[i+1],spine_names[i-1] if i else 'ROOT',True) for i,name in enumerate(spine_names)]
+def automatic(name):
+ return name.endswith('.follow') or name.startswith('SPINE.')
 arm=bpy.data.armatures.new('Painted Hat Skeleton'); rig=bpy.data.objects.new('HAT • Pose Controls',arm); scene.collection.objects.link(rig); bpy.context.view_layer.objects.active=rig; rig.select_set(True); rig.show_in_front=True; arm.display_type='STICK'
 bpy.ops.object.mode_set(mode='EDIT')
 for name,h,t,parent,deform in spec:
@@ -21,10 +27,10 @@ for name,h,t,parent,deform in spec:
 bpy.ops.object.mode_set(mode='POSE')
 manual=arm.collections.new('01 • Animator controls'); secondary=arm.collections.new('02 • Automatic follow-through')
 for b in arm.bones:
- (secondary if b.name.endswith('.follow') else manual).assign(b)
+ (secondary if automatic(b.name) else manual).assign(b)
 for p in rig.pose.bones:
  p.rotation_mode='XYZ'; p.lock_rotation=(True,True,False); p.lock_location=(True,True,True); p.lock_scale=(True,True,True)
- p.bone.color.palette='THEME04' if p.name.endswith('.follow') else 'THEME03'
+ p.bone.color.palette='THEME04' if automatic(p.name) else 'THEME03'
 root=rig.pose.bones['ROOT']; root.lock_location=(False,False,True); root.lock_scale=(False,False,True); root.bone.color.palette='THEME01'
 for k,v,lo,hi,desc in [('Elasticity',0.65,0,1.4,'Counter-bend and recovery strength'),('Idle',0.18,0,1,'Procedural breathing and tip flutter amplitude'),('Tempo',1.0,0.1,3,'Procedural motion speed')]:
  root[k]=v; root.id_properties_ui(k).update(min=lo,max=hi,description=desc)
@@ -37,6 +43,30 @@ def drive(name,source,gain,amp,phase):
  d.expression=f'{gain}*elastic*bend + {amp}*idle*sin(frame*0.13*tempo+{phase})'
  p.lock_rotation=(True,True,True)
 drive('BRIM.L.follow','BRIM.L',-.48,.22,0.8); drive('BRIM.R.follow','BRIM.R',-.48,.22,2.8); drive('CROWN.follow','CROWN.lean',-.58,.25,0.0); drive('CURL.follow','CURL',-.72,.38,1.7)
+# Animator-level winding controls; spatial phase makes the curvature travel.
+for k,v,lo,hi,desc in [
+ ('Winding',0.12,0,1.5,'Traveling serpentine bend amplitude'),
+ ('Wave phase',0.0,-20,20,'Spatial wave offset, radians'),
+ ('Coil',0.0,-1,1,'Gather or unfurl the upper spine'),
+ ('Spring',0.0,-1,1,'Signed elastic compression or extension'),
+ ('Gaze',0.0,-1,1,'Distributed inquisitive lean')]:
+ root[k]=v; root.id_properties_ui(k).update(min=lo,max=hi,description=desc)
+# Replace old crown counter-bends with distributed curvature. Brim drivers remain.
+for i,name in enumerate(spine_names):
+ if not automatic(name): continue
+ p=rig.pose.bones[name]
+ if name in ('CROWN.follow','CURL.follow'): p.driver_remove('rotation_euler',2)
+ d=p.driver_add('rotation_euler',2).driver; d.type='SCRIPTED'
+ for label,prop in [('w','Winding'),('phase','Wave phase'),('coil','Coil'),('spring','Spring'),('gaze','Gaze'),('tempo','Tempo'),('elastic','Elasticity'),('idle','Idle')]:
+  v=d.variables.new(); v.name=label; v.type='SINGLE_PROP'; v.targets[0].id=rig; v.targets[0].data_path=f'pose.bones["ROOT"]["{prop}"]'
+ u=i/(len(spine_names)-1)
+ # Lower spine resists bending; upper spine has greater freedom.
+ amp=.10+.24*u
+ # Tighten the existing clockwise hook, while lower spine bends against it.
+ curl=[0,.10,.15,.12,0,-.35,-.48,-.42,-.30,0][i]
+ spring_gain=[0,.30,.32,-.30,0,-.22,.25,-.20,.12,0][i]
+ d.expression=f'{amp}*(w+0.15*idle)*sin(frame*0.19*tempo+phase-{i}*0.90)+({curl})*coil+({spring_gain})*spring*elastic-{.08*(1-u)}*gaze'
+ p.lock_rotation=(True,True,True)
 secondary.is_visible=False
 bpy.ops.object.mode_set(mode='OBJECT')
 # Shared grid and identical weights across all texture layers. No differential seam drift.
@@ -78,16 +108,51 @@ for layer,z in [('tip',0),('curl',.008),('crown',.016),('brim',.024)]:
  if hasattr(mat,'surface_render_method'): mat.surface_render_method='DITHERED'
  elif hasattr(mat,'blend_method'): mat.blend_method='HASHED'
 # Camera looks straight down +Z, orthographic 2D puppet stage.
-camdata=bpy.data.cameras.new('2D stage'); cam=bpy.data.objects.new('2D stage',camdata); scene.collection.objects.link(cam); cam.location=(0,.65,12); cam.rotation_euler=(0,0,0); camdata.type='ORTHO'; camdata.ortho_scale=7.6; scene.camera=cam
-scene.render.engine='CYCLES'; scene.cycles.samples=16; scene.render.film_transparent=True; scene.render.resolution_x=1080; scene.render.resolution_y=1080; scene.render.resolution_percentage=100; scene.render.image_settings.file_format='PNG'; scene.render.image_settings.color_mode='RGBA'; scene.render.fps=24; scene.view_settings.view_transform='Standard'; scene.frame_start=1; scene.frame_end=96
-# A small authored acting cycle. All rotations are in the image plane.
-poses=[(1,0,0,0,0,0,0,1,1),(13,-9,10,-8,7,-12,0,1.04,.96),(25,15,-17,14,-8,13,.12,.95,1.07),(37,-22,28,-17,15,-25,-.12,1.10,.87),(49,10,-8,10,-10,15,.30,.90,1.12),(61,-7,15,-8,8,-12,.04,1.03,.96),(73,4,-5,4,-4,8,0,1,1),(96,0,0,0,0,0,0,1,1)]
-for f,lean,curl,tip,left,right,lift,sx,sy in poses:
+camdata=bpy.data.cameras.new('2D stage'); cam=bpy.data.objects.new('2D stage',camdata); scene.collection.objects.link(cam); cam.location=(0,.65,12); cam.rotation_euler=(0,0,0); camdata.type='ORTHO'; camdata.ortho_scale=10.5; scene.camera=cam
+scene.render.engine='CYCLES'; scene.cycles.samples=16; scene.render.film_transparent=True; scene.render.resolution_x=1080; scene.render.resolution_y=1080; scene.render.resolution_percentage=100; scene.render.image_settings.file_format='PNG'; scene.render.image_settings.color_mode='RGBA'; scene.render.fps=24; scene.view_settings.view_transform='Standard'; scene.frame_start=1; scene.frame_end=192
+# Eight-second acting study: heavy brim, spring-loaded body, snake-like crown.
+# frame, x, lift, squash-y, lean, curl, tip, brim L/R, winding, coil, spring, gaze, phase
+poses=[
+ (1,-1.25,0,1,0,0,0,0,0,.15,0,0,0,0),
+ (9,-1.25,0,.78,-9,12,-8,12,-12,.26,.2,-.8,0,.2),
+ (13,-1.12,.22,1.16,-12,-14,8,-9,9,.42,-.15,.9,.2,.6),
+ (19,-.80,.78,1.04,-8,9,-15,-6,6,.55,0,.3,.2,1.1),
+ (25,-.48,0,.74,9,-14,18,15,-15,.42,.2,-1,.2,1.6),
+ (29,-.48,0,1.10,-5,8,-12,-6,6,.32,0,.7,.2,2),
+ (35,-.48,0,.80,-10,13,-5,10,-10,.30,.2,-.8,.3,2.2),
+ (39,-.28,.25,1.18,-14,-12,9,-10,10,.45,-.15,1,.4,2.6),
+ (45,.18,1.0,1.04,-9,10,-18,-8,8,.55,0,.3,.4,3),
+ (51,.60,0,.72,10,-16,20,17,-17,.46,.2,-1,.4,3.4),
+ (55,.60,0,1.12,-7,10,-12,-7,7,.38,0,.7,.3,3.8),
+ (63,.60,0,1,0,0,0,0,0,.22,0,0,0,4),
+ (75,.60,0,1.03,15,-22,24,8,2,.35,-.15,0,-.8,4.5),
+ (86,.60,0,1.04,-19,15,-25,-3,-10,.40,-.2,0,1,5.4),
+ (96,.60,0,.98,-10,-10,19,5,-5,.30,.1,-.1,.6,6),
+ (108,.60,0,.89,12,24,-17,8,-8,.22,.55,-.4,.8,6.6),
+ (120,.60,0,.70,23,32,-26,13,-13,.12,1,-.95,1,7),
+ (130,.60,0,.66,26,38,-30,16,-16,.08,1,-1,1,7.3),
+ (135,.60,0,.63,29,40,-32,18,-18,.05,1,-1,1,7.5),
+ (138,.87,.12,1.18,-48,-28,20,-14,14,.55,-.85,1,1,8),
+ (141,1.02,.06,1.12,-53,-19,10,-8,8,.65,-1,.8,1,8.6),
+ (145,.94,0,.85,-30,20,-27,14,-14,.65,.25,-.8,1,9),
+ (151,.90,0,1.10,10,-20,16,-7,7,.55,.1,.65,.4,10),
+ (159,.90,0,.92,-12,12,-12,6,-6,.36,.1,-.4,.3,11),
+ (170,.90,0,1.03,6,-6,5,-3,3,.23,0,.2,0,12),
+ (182,.90,0,1,0,0,0,0,0,.15,0,0,0,12.5),
+ (192,.90,0,1,0,0,0,0,0,.15,0,0,0,13)]
+for f,x,lift,sy,lean,curl,tip,left,right,w,coil,spring,gaze,phase in poses:
  for name,angle in [('CROWN.lean',lean),('CURL',curl),('TIP',tip),('BRIM.L',left),('BRIM.R',right)]:
   p=rig.pose.bones[name]; p.rotation_euler.z=math.radians(angle); p.keyframe_insert(data_path='rotation_euler',index=2,frame=f,group=name)
- root.location.y=lift; root.scale.x=sx; root.scale.y=sy; root.keyframe_insert(data_path='location',frame=f,group='ROOT'); root.keyframe_insert(data_path='scale',frame=f,group='ROOT')
-action=rig.animation_data.action; action.name='DEMO • Curious hat / recoil / recovery'; action.use_fake_user=True
-for f,label in [(1,'Neutral'),(13,'Anticipation'),(25,'Curious'),(37,'Compression'),(49,'Pop'),(73,'Settle')]: scene.timeline_markers.new(label,frame=f)
+ root.location.x=x
+ # Preserve the root's ground contact during squash/stretch; local Y is vertical.
+ root.location.y=lift
+ root.scale.x=1/math.sqrt(sy); root.scale.y=sy
+ root.keyframe_insert(data_path='location',frame=f,group='ROOT')
+ root.keyframe_insert(data_path='scale',frame=f,group='ROOT')
+ for prop,value in [('Winding',w),('Coil',coil),('Spring',spring),('Gaze',gaze),('Wave phase',phase)]:
+  root[prop]=value; root.keyframe_insert(data_path=f'["{prop}"]',frame=f,group='Spine performance')
+action=rig.animation_data.action; action.name='DEMO • Spring hops / curious gaze / serpent strike'; action.use_fake_user=True
+for f,label in [(1,'Ready'),(9,'Load spring'),(19,'Hop one'),(25,'Thump'),(45,'Hop two'),(51,'Heavy landing'),(75,'Inspect left'),(86,'Inspect right'),(108,'Gather coil'),(135,'Hold tension'),(138,'STRIKE'),(145,'Recoil'),(182,'Settled')]: scene.timeline_markers.new(label,frame=f)
 # Start at neutral with demo active. Unlink action in Action Editor to animate freely.
 scene.frame_set(1); bpy.context.view_layer.objects.active=rig; rig.select_set(True); bpy.ops.object.mode_set(mode='POSE'); arm.bones.active=arm.bones['ROOT']
 if bpy.app.version >= (5,0,0):
