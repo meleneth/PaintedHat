@@ -83,11 +83,33 @@ def weights(x,y):
   vals=[(n,dist(x,y,*segments[n])) for n in names]; closest=min(d for n,d in vals); vals=[(n,math.exp(-((d*d-closest*closest)/(2*85**2)))) for n,d in vals]; total=sum(v for n,v in vals)
   for n,v in vals: result[n]=blend*v/total
  result={n:v for n,v in result.items() if v>0.0001}; total=sum(result.values()); return {n:v/total for n,v in result.items()}
+# Strike-specific skin: the wide brim is planted, with a soft collar
+# connection only near the central crown. All artwork layers use the same map.
+def strike_weights(x,y,base):
+ outer=smooth(125,235,abs(x-624))*smooth(570,715,y)
+ bottom=smooth(750,840,y)
+ anchor=max(outer,bottom)
+ brim={n:v for n,v in base.items() if n.startswith('BRIM')}
+ total=sum(brim.values())
+ if total<1e-10:
+  brim={'BRIM.center':1.0}; total=1.0
+ result={n:(1-anchor)*base.get(n,0.0)+anchor*brim.get(n,0.0)/total for n in segments}
+ assert abs(sum(result.values())-1)<1e-6
+ if anchor==1:
+  assert all(result[n]==0 for n in spine_names)
+ return result
+root['Brim plant']=0.0
+root.id_properties_ui('Brim plant').update(min=0,max=1,description='Isolate brim skin and suppress its follow-through during strike')
+for name in ('BRIM.L.follow','BRIM.R.follow'):
+ d=next(f.driver for f in rig.animation_data.drivers if f.data_path==f'pose.bones["{name}"].rotation_euler' and f.array_index==2)
+ v=d.variables.new(); v.name='plant'; v.type='SINGLE_PROP'; v.targets[0].id=rig; v.targets[0].data_path='pose.bones["ROOT"]["Brim plant"]'
+ d.expression=f'(1-plant)*({d.expression})'
 N=48; verts=[pt(i*1248/N,j*1248/N) for j in range(N+1) for i in range(N+1)]; faces=[]
 for j in range(N):
  for i in range(N):
   a=j*(N+1)+i; faces.append((a,a+N+1,a+N+2,a+1))
 W=[weights(i*1248/N,j*1248/N) for j in range(N+1) for i in range(N+1)]
+W_plant=[strike_weights(i*1248/N,j*1248/N,W[j*(N+1)+i]) for j in range(N+1) for i in range(N+1)]
 for layer,z in [('tip',0),('curl',.008),('crown',.016),('brim',.024)]:
  mesh=bpy.data.meshes.new(layer+' • deformation grid'); mesh.from_pydata([(x,y,z) for x,y,_ in verts],[],faces); mesh.update(); uv=mesh.uv_layers.new(name='Artwork UV')
  for poly in mesh.polygons:
@@ -98,6 +120,18 @@ for layer,z in [('tip',0),('curl',.008),('crown',.016),('brim',.024)]:
   group=obj.vertex_groups.new(name=name)
   for i,w in enumerate(W):
    if name in w: group.add([i],w[name],'REPLACE')
+ # Blend weights before skinning; zero influence preserves the original hop rig.
+ for name in segments:
+  alt=obj.vertex_groups.new(name='PLANT.'+name)
+  for i,w in enumerate(W_plant):
+   if w[name]>0: alt.add([i],w[name],'REPLACE')
+  mix=obj.modifiers.new('Plant • '+name,'VERTEX_WEIGHT_MIX')
+  mix.vertex_group_a=name; mix.vertex_group_b=alt.name
+  mix.mix_mode='SET'; mix.mix_set='ALL'
+  mix.default_weight_a=0.0; mix.default_weight_b=0.0
+  mix.mask_constant=0.0
+  d=mix.driver_add('mask_constant').driver; d.type='AVERAGE'
+  v=d.variables.new(); v.name='plant'; v.type='SINGLE_PROP'; v.targets[0].id=rig; v.targets[0].data_path='pose.bones["ROOT"]["Brim plant"]'
  mod=obj.modifiers.new('Soft skeletal deformation','ARMATURE'); mod.object=rig; mod.use_deform_preserve_volume=False
  mat=bpy.data.materials.new('Pigment • '+layer)
  if bpy.app.version < (5,0,0): mat.use_nodes=True
@@ -162,15 +196,15 @@ poses=[
  (75,.60,0,1.03,15,-22,24,8,2,.35,-.15,0,-.8,4.5),
  (86,.60,0,1.04,-19,15,-25,-3,-10,.40,-.2,0,1,5.4),
  (96,.60,0,.98,-10,-10,19,5,-5,.30,.1,-.1,.6,6),
- (108,.60,0,.89,12,24,-17,2,-2,.22,.55,-.4,.8,6.6),
- (120,.60,0,.82,23,32,-26,2,-2,.12,1,-.95,1,7),
- (130,.60,0,.79,26,38,-30,2,-2,.08,1,-1,1,7.3),
- (135,.60,0,.78,29,40,-32,2,-2,.05,1,-1,1,7.5),
- (138,.60,0,1.04,-48,-28,20,0,0,.55,-.85,1,1,8),
- (141,.60,0,1.04,-53,-19,10,0,0,.65,-1,.8,1,8.6),
- (145,.60,0,.91,-30,20,-27,2,-2,.65,.25,-.8,1,9),
- (151,.60,0,1.04,10,-20,16,-2,2,.55,.1,.65,.4,10),
- (159,.60,0,.96,-12,12,-12,2,-2,.36,.1,-.4,.3,11),
+ (108,.60,0,1,12,24,-17,0,0,.22,.55,-.4,.8,6.6),
+ (120,.60,0,1,23,32,-26,0,0,.12,1,-.95,1,7),
+ (130,.60,0,1,26,38,-30,0,0,.08,1,-1,1,7.3),
+ (135,.60,0,1,29,40,-32,0,0,.05,1,-1,1,7.5),
+ (138,.60,0,1,-48,-28,20,0,0,.55,-.85,1,1,8),
+ (141,.60,0,1,-53,-19,10,0,0,.65,-1,.8,1,8.6),
+ (145,.60,0,1,-30,20,-27,0,0,.65,.25,-.8,1,9),
+ (151,.60,0,1,10,-20,16,0,0,.55,.1,.65,.4,10),
+ (159,.60,0,1,-12,12,-12,0,0,.36,.1,-.4,.3,11),
  (170,.60,0,1.03,6,-6,5,-3,3,.23,0,.2,0,12),
  (182,.60,0,1,0,0,0,0,0,.15,0,0,0,12.5),
  (192,.60,0,1,0,0,0,0,0,.15,0,0,0,13)]
@@ -185,6 +219,9 @@ for f,x,lift,sy,lean,curl,tip,left,right,w,coil,spring,gaze,phase in poses:
  root.keyframe_insert(data_path='scale',frame=f,group='ROOT')
  for prop,value in [('Winding',w),('Coil',coil),('Spring',spring),('Gaze',gaze),('Wave phase',phase)]:
   root[prop]=value; root.keyframe_insert(data_path=f'["{prop}"]',frame=f,group='Spine performance')
+# Plant before the strike and release after recoil, not during either hop.
+for f,plant in [(1,0.0),(96,0.0),(108,1.0),(159,1.0),(170,0.0),(192,0.0)]:
+ root['Brim plant']=plant; root.keyframe_insert(data_path='["Brim plant"]',frame=f,group='Strike profile')
 # Capture manual FK before inserting replacement keys, so the hops are unchanged.
 manual_samples={}
 for f,blend,headings in strike_profiles:
