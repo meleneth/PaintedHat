@@ -110,6 +110,40 @@ for layer,z in [('tip',0),('curl',.008),('crown',.016),('brim',.024)]:
 # Camera looks straight down +Z, orthographic 2D puppet stage.
 camdata=bpy.data.cameras.new('2D stage'); cam=bpy.data.objects.new('2D stage',camdata); scene.collection.objects.link(cam); cam.location=(0,.65,12); cam.rotation_euler=(0,0,0); camdata.type='ORTHO'; camdata.ortho_scale=10.5; scene.camera=cam
 scene.render.engine='CYCLES'; scene.cycles.samples=16; scene.render.film_transparent=True; scene.render.resolution_x=1080; scene.render.resolution_y=1080; scene.render.resolution_percentage=100; scene.render.image_settings.file_format='PNG'; scene.render.image_settings.color_mode='RGBA'; scene.render.fps=24; scene.view_settings.view_transform='Standard'; scene.frame_start=1; scene.frame_end=192
+# Strike override: solve the local bend angles from an authored world-space
+# tangent profile. Unlike rotating the entire crown, this makes the tip lead.
+# Angles are measured counterclockwise from image-right in the XY plane.
+strike_profiles=[
+ (96,0.0,[90]*10),
+ (108,.60,0,.89,12,24,-17,2,-2,.22,.55,-.4,.8,6.6),
+ (120,.60,0,.82,23,32,-26,2,-2,.12,1,-.95,1,7),
+ (130,.60,0,.79,26,38,-30,2,-2,.08,1,-1,1,7.3),
+ (135,.60,0,.78,29,40,-32,2,-2,.05,1,-1,1,7.5),
+ (136,1.0,[110,115,105,85,55,20,0,0,0,0]),
+ (138,.60,0,1.04,-48,-28,20,0,0,.55,-.85,1,1,8),
+ (141,.60,0,1.04,-53,-19,10,0,0,.65,-1,.8,1,8.6),
+ (145,.60,0,.91,-30,20,-27,2,-2,.65,.25,-.8,1,9),
+ (151,.60,0,1.04,10,-20,16,-2,2,.55,.1,.65,.4,10),
+ (159,.60,0,.96,-12,12,-12,2,-2,.36,.1,-.4,.3,11),
+ (170,.60,0,1.03,6,-6,5,-3,3,.23,0,.2,0,12),
+# Use a non-driven parent-independent override channel. Each automatic bone
+# blends its existing driver with a solved local angle; manual bones get the
+# same blend through their demo keyframes.
+root['Strike blend']=0.0
+root.id_properties_ui('Strike blend').update(min=0,max=1,description='Blend into authored strike tangent profile')
+rest_heading=[math.atan2(a[1]-b[1],b[0]-a[0]) for a,b in zip(spine_points,spine_points[1:])]
+def local_angles(headings):
+ delta=[math.radians(h)-r for h,r in zip(headings,rest_heading)]
+ return [delta[0]]+[delta[i]-delta[i-1] for i in range(1,len(delta))]
+for i,name in enumerate(spine_names):
+ if not automatic(name): continue
+ prop=f'Strike angle {i:02d}'
+ root[prop]=0.0
+ d=next(f.driver for f in rig.animation_data.drivers if f.data_path==f'pose.bones["{name}"].rotation_euler' and f.array_index==2)
+ for label,key in [('strikeblend','Strike blend'),('strikeangle',prop)]:
+  v=d.variables.new(); v.name=label; v.type='SINGLE_PROP'; v.targets[0].id=rig; v.targets[0].data_path=f'pose.bones["ROOT"]["{key}"]'
+ d.expression=f'(1-strikeblend)*({d.expression})+strikeblend*strikeangle'
+
 # Eight-second acting study: heavy brim, spring-loaded body, snake-like crown.
 # frame, x, lift, squash-y, lean, curl, tip, brim L/R, winding, coil, spring, gaze, phase
 poses=[
@@ -138,8 +172,8 @@ poses=[
  (151,.90,0,1.10,10,-20,16,-7,7,.55,.1,.65,.4,10),
  (159,.90,0,.92,-12,12,-12,6,-6,.36,.1,-.4,.3,11),
  (170,.90,0,1.03,6,-6,5,-3,3,.23,0,.2,0,12),
- (182,.90,0,1,0,0,0,0,0,.15,0,0,0,12.5),
- (192,.90,0,1,0,0,0,0,0,.15,0,0,0,13)]
+ (182,.60,0,1,0,0,0,0,0,.15,0,0,0,12.5),
+ (192,.60,0,1,0,0,0,0,0,.15,0,0,0,13)]
 for f,x,lift,sy,lean,curl,tip,left,right,w,coil,spring,gaze,phase in poses:
  for name,angle in [('CROWN.lean',lean),('CURL',curl),('TIP',tip),('BRIM.L',left),('BRIM.R',right)]:
   p=rig.pose.bones[name]; p.rotation_euler.z=math.radians(angle); p.keyframe_insert(data_path='rotation_euler',index=2,frame=f,group=name)
@@ -151,6 +185,23 @@ for f,x,lift,sy,lean,curl,tip,left,right,w,coil,spring,gaze,phase in poses:
  root.keyframe_insert(data_path='scale',frame=f,group='ROOT')
  for prop,value in [('Winding',w),('Coil',coil),('Spring',spring),('Gaze',gaze),('Wave phase',phase)]:
   root[prop]=value; root.keyframe_insert(data_path=f'["{prop}"]',frame=f,group='Spine performance')
+# Capture manual FK before inserting replacement keys, so the hops are unchanged.
+manual_samples={}
+for f,blend,headings in strike_profiles:
+ scene.frame_set(f)
+ manual_samples[f]={name:rig.pose.bones[name].rotation_euler.z for name in spine_names if not automatic(name)}
+for f,blend,headings in strike_profiles:
+ angles=local_angles(headings)
+ root['Strike blend']=blend; root.keyframe_insert(data_path='["Strike blend"]',frame=f,group='Strike profile')
+ for i,name in enumerate(spine_names):
+  if automatic(name):
+   prop=f'Strike angle {i:02d}'
+   root[prop]=angles[i]; root.keyframe_insert(data_path=f'["{prop}"]',frame=f,group='Strike profile')
+  elif blend>0:
+   p=rig.pose.bones[name]; p.rotation_euler.z=(1-blend)*manual_samples[f][name]+blend*angles[i]
+   p.keyframe_insert(data_path='rotation_euler',index=2,frame=f,group=name)
+# Ensure the override is zero throughout the first act, including before frame 96.
+root['Strike blend']=0.0; root.keyframe_insert(data_path='["Strike blend"]',frame=1,group='Strike profile')
 action=rig.animation_data.action; action.name='DEMO • Spring hops / curious gaze / serpent strike'; action.use_fake_user=True
 for f,label in [(1,'Ready'),(9,'Load spring'),(19,'Hop one'),(25,'Thump'),(45,'Hop two'),(51,'Heavy landing'),(75,'Inspect left'),(86,'Inspect right'),(108,'Gather coil'),(135,'Hold tension'),(138,'STRIKE'),(145,'Recoil'),(182,'Settled')]: scene.timeline_markers.new(label,frame=f)
 # Start at neutral with demo active. Unlink action in Action Editor to animate freely.
