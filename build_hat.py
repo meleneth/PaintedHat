@@ -1,4 +1,4 @@
-"""Run inside Blender 4.x: blender -b -t 2 --python build_hat.py -- /path/to/hat.blend"""
+"""Run inside Blender 4.x or 5.x: blender -b -t 2 --python build_hat.py -- /path/to/hat.blend"""
 import bpy, math, sys, os
 from pathlib import Path
 from mathutils import Vector, Quaternion
@@ -69,7 +69,9 @@ for layer,z in [('tip',0),('curl',.008),('crown',.016),('brim',.024)]:
   for i,w in enumerate(W):
    if name in w: group.add([i],w[name],'REPLACE')
  mod=obj.modifiers.new('Soft skeletal deformation','ARMATURE'); mod.object=rig; mod.use_deform_preserve_volume=False
- mat=bpy.data.materials.new('Pigment • '+layer); mat.use_nodes=True; nodes=mat.node_tree.nodes; nodes.clear(); links=mat.node_tree.links
+ mat=bpy.data.materials.new('Pigment • '+layer)
+ if bpy.app.version < (5,0,0): mat.use_nodes=True
+ nodes=mat.node_tree.nodes; nodes.clear(); links=mat.node_tree.links
  tex=nodes.new('ShaderNodeTexImage'); tex.image=bpy.data.images.load(str(ROOT/'textures'/f'{layer}.png')); tex.image.pack(); tex.interpolation='Linear'; tex.extension='CLIP'; tex.location=(-500,100)
  em=nodes.new('ShaderNodeEmission'); em.location=(-230,120); trans=nodes.new('ShaderNodeBsdfTransparent'); trans.location=(-230,-80); mix=nodes.new('ShaderNodeMixShader'); mix.location=(0,80); out=nodes.new('ShaderNodeOutputMaterial'); out.location=(220,80)
  links.new(tex.outputs['Color'],em.inputs['Color']); links.new(tex.outputs['Alpha'],mix.inputs[0]); links.new(trans.outputs[0],mix.inputs[1]); links.new(em.outputs[0],mix.inputs[2]); links.new(mix.outputs[0],out.inputs['Surface']); mesh.materials.append(mat)
@@ -87,7 +89,11 @@ for f,lean,curl,tip,left,right,lift,sx,sy in poses:
 action=rig.animation_data.action; action.name='DEMO • Curious hat / recoil / recovery'; action.use_fake_user=True
 for f,label in [(1,'Neutral'),(13,'Anticipation'),(25,'Curious'),(37,'Compression'),(49,'Pop'),(73,'Settle')]: scene.timeline_markers.new(label,frame=f)
 # Start at neutral with demo active. Unlink action in Action Editor to animate freely.
-scene.frame_set(1); bpy.context.view_layer.objects.active=rig; rig.select_set(True); bpy.ops.object.mode_set(mode='POSE'); arm.bones.active=arm.bones['ROOT']; arm.bones['ROOT'].select=True
+scene.frame_set(1); bpy.context.view_layer.objects.active=rig; rig.select_set(True); bpy.ops.object.mode_set(mode='POSE'); arm.bones.active=arm.bones['ROOT']
+if bpy.app.version >= (5,0,0):
+ for p in rig.pose.bones: p.select=(p.name=='ROOT')
+else:
+ for b in arm.bones: b.select=(b.name=='ROOT')
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
